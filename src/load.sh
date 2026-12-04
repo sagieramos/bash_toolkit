@@ -23,6 +23,8 @@ __bash_functions_modules=(
     shell/navigation.sh
     shell/history.sh
     shell/network.sh
+    system/dashboard.sh
+    shell/fhub.sh
     git/git.sh
     system/systemd.sh
     system/cron.sh

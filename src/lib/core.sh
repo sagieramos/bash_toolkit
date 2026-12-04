@@ -12,7 +12,7 @@
 # Public commands are listed here once for bhelp.
 BASH_FUNCTIONS_PUBLIC=(
     bhelp
-    fmpv fcd fopen fedit fcopy fcron ftext
+    fmpv fcd fopen fedit fcopy fcron fhub ftext
     extract backup
     ports myip mem disk fjournal
     fkill update
