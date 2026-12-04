@@ -20,6 +20,7 @@ __bash_functions_modules=(
     system/monitor.sh
     system/processes.sh
     system/packages.sh
+    system/ports.sh
     shell/navigation.sh
     shell/history.sh
     shell/network.sh

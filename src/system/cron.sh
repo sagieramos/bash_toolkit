@@ -1,346 +1,461 @@
 
 #!/usr/bin/env bash
-#
-# cron.sh
-# Interactive management of the current user's crontab.
-#
-# Commands:
-#   fcron              Interactive cron manager
-#   fcron list         List current cron entries
-#   fcron add          Add a cron entry
-#   fcron edit         Edit the complete crontab
-#   fcron remove       Select and remove an entry
-#   fcron --help       Show help
-#
 
-# -------------------------------------------------------------------
-# Internal helpers
-# -------------------------------------------------------------------
+# ============================================================
+# FCRON — Interactive Cron Job Manager
+# ============================================================
 
-_fcron_read() {
-    local -n entries_ref="$1"
+# Internal storage for the current user's crontab.
+__FCRON_LINES=()
 
-    entries_ref=()
-    mapfile -t entries_ref < <(crontab -l 2>/dev/null || true)
-}
-
-_fcron_write() {
-    local -n entries_ref="$1"
-
-    if ((${#entries_ref[@]} == 0)); then
-        crontab -r
-        return $?
-    fi
-
-    printf '%s\n' "${entries_ref[@]}" | crontab -
-}
+# ------------------------------------------------------------
+# Dependencies
+# ------------------------------------------------------------
 
 _fcron_require() {
-    _require_command fcron crontab || return $?
-}
+    local cmd
 
-_fcron_list() {
-    local -a entries=()
-
-    _fcron_read entries
-
-    if ((${#entries[@]} == 0)); then
-        __info "Your crontab is empty."
-        return 0
-    fi
-
-    __section "Current user's crontab"
-
-    local i
-    for i in "${!entries[@]}"; do
-        printf '  %3d  %s\n' "$((i + 1))" "${entries[$i]}"
+    for cmd in "$@"; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            printf '[ERROR] Required command not found: %s\n' "$cmd" >&2
+            return 1
+        fi
     done
 }
 
-_fcron_add() {
-    local entry
-    local -a entries=()
+# ------------------------------------------------------------
+# Read current user's crontab
+# ------------------------------------------------------------
 
-    _fcron_read entries
+_fcron_read() {
+    local tmp
 
-    printf '%s\n' "Enter the cron expression and command."
-    printf '%s\n' "Example: */5 * * * * /usr/bin/date >> /tmp/date.log"
+    __FCRON_LINES=()
 
-    read -r -e -p "Cron entry: " entry || return 1
+    tmp=$(mktemp) || return 1
 
-    if [[ -z "$entry" ]]; then
-        __warn "No entry supplied. Nothing was added."
-        return 1
+    if crontab -l > "$tmp" 2>/dev/null; then
+        mapfile -t __FCRON_LINES < "$tmp"
     fi
 
-    entries+=("$entry")
+    rm -f -- "$tmp"
+}
 
-    if _fcron_write entries; then
-        __success "Cron entry added."
-    else
-        __error "Failed to update your crontab."
+# ------------------------------------------------------------
+# Install a crontab file
+# ------------------------------------------------------------
+
+_fcron_install() {
+    local file="${1:-}"
+
+    [[ -f "$file" ]] || {
+        printf '[ERROR] Crontab file not found.\n' >&2
         return 1
+    }
+
+    if crontab "$file"; then
+        printf '[SUCCESS] Crontab updated successfully.\n'
+        return 0
     fi
+
+    printf '[ERROR] Failed to install crontab.\n' >&2
+    return 1
 }
 
-_fcron_edit() {
-    __info "Opening your crontab editor..."
-    crontab -e
+# ------------------------------------------------------------
+# Check whether a line is a cron job
+# ------------------------------------------------------------
+
+_fcron_is_job() {
+    local line="${1:-}"
+
+    [[ -n "$line" ]] || return 1
+
+    awk '
+        /^[[:space:]]*#/ { exit 1 }
+        /^[[:space:]]*$/ { exit 1 }
+        /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/ { exit 1 }
+        NF >= 6 { exit 0 }
+        $1 ~ /^@/ && NF >= 2 { exit 0 }
+        { exit 1 }
+    ' <<< "$line"
 }
+
+# ------------------------------------------------------------
+# Display cron jobs
+# ------------------------------------------------------------
+
+_fcron_list() {
+    local i count=0
+
+    _fcron_read || return 1
+
+    printf '\n'
+    printf '\033[1;36m  FCRON / SCHEDULED JOBS\033[0m\n'
+    printf '%s\n' '  ──────────────────────────────────────────────────────'
+
+    for i in "${!__FCRON_LINES[@]}"; do
+        if _fcron_is_job "${__FCRON_LINES[$i]}"; then
+            ((count += 1))
+            printf '\n  \033[1;33m[%s]\033[0m %s\n' \
+                "$count" "${__FCRON_LINES[$i]}"
+        fi
+    done
+
+    if (( count == 0 )); then
+        printf '\n  No scheduled jobs found.\n'
+    fi
+
+    printf '\n  Total scheduled jobs: %s\n\n' "$count"
+}
+
+# ------------------------------------------------------------
+# Select a cron job with fzf
+# ------------------------------------------------------------
 
 _fcron_select_entry() {
-    local -n entries_ref="$1"
-
+    local i count=0
+    local menu=""
     local selected
-    local index
 
-    if ((${#entries_ref[@]} == 0)); then
-        __info "There are no cron entries to select."
+    _fcron_read || return 1
+
+    for i in "${!__FCRON_LINES[@]}"; do
+        if _fcron_is_job "${__FCRON_LINES[$i]}"; then
+            ((count += 1))
+            menu+=$(printf '%s\t%s\n' "$i" "${__FCRON_LINES[$i]}")
+        fi
+    done
+
+    if (( count == 0 )); then
+        printf '[INFO] No scheduled jobs found.\n'
         return 1
     fi
 
-    _require_command fcron fzf || return $?
-
     selected=$(
-        local i
-        for i in "${!entries_ref[@]}"; do
-            printf '%s\t%s\n' "$i" "${entries_ref[$i]}"
-        done |
+        printf '%s' "$menu" |
             fzf \
-                --height=70% \
-                --reverse \
-                --border \
+                --ansi \
+                --border=rounded \
+                --border-label=' FCRON / SELECT JOB ' \
                 --delimiter=$'\t' \
-                --with-nth=2.. \
-                --prompt="Select cron entry > " \
-                --preview-window=down:3:wrap
+                --with-nth=2 \
+                --layout=reverse \
+                --height=80% \
+                --prompt=' Cron job > ' \
+                --header='ENTER: select  |  ESC: cancel'
     ) || return 1
 
     [[ -n "$selected" ]] || return 1
 
-    index="${selected%%$'\t'*}"
-
-    [[ "$index" =~ ^[0-9]+$ ]] || return 1
-    ((index < ${#entries_ref[@]})) || return 1
-
-    printf '%s\n' "$index"
+    # Return the original line index and job.
+    IFS=$'\t' read -r REPLY FCRON_SELECTED_ENTRY <<< "$selected"
 }
+
+# ------------------------------------------------------------
+# Confirm an action
+# ------------------------------------------------------------
 
 _fcron_confirm() {
     local prompt="${1:-Are you sure?}"
     local answer
 
-    read -r -p "$prompt [y/N]: " answer || return 1
+    read -r -p "$prompt [y/N]: " answer
 
     [[ "$answer" =~ ^[Yy]$ ]]
 }
 
-_fcron_remove() {
-    local -a entries=()
-    local index
+# ------------------------------------------------------------
+# Add a cron job
+# ------------------------------------------------------------
+
+_fcron_add() {
     local entry
+    local tmp
 
-    _fcron_read entries
+    _fcron_read || return 1
 
-    index=$(_fcron_select_entry entries) || return 0
+    printf '\n'
+    printf '\033[1;36mAdd a cron job\033[0m\n'
+    printf 'Example: */5 * * * * /home/user/script.sh\n\n'
 
-    entry="${entries[$index]}"
+    read -r -e -p 'Cron expression and command: ' entry
 
-    printf '\nSelected entry:\n  %s\n\n' "$entry"
-
-    if ! _fcron_confirm "Remove this cron entry?"; then
-        __info "Removal cancelled."
+    [[ -n "$entry" ]] || {
+        printf '[INFO] Nothing added.\n'
         return 0
-    fi
+    }
 
-    unset 'entries[index]'
-    entries=("${entries[@]}")
-
-    if _fcron_write entries; then
-        __success "Cron entry removed."
-    else
-        __error "Failed to update your crontab."
+    if ! _fcron_is_job "$entry"; then
+        printf '[ERROR] This does not look like a valid cron job line.\n'
         return 1
     fi
+
+    tmp=$(mktemp) || return 1
+
+    # Preserve existing entries, comments and environment settings.
+    printf '%s\n' "${__FCRON_LINES[@]}" > "$tmp"
+    printf '%s\n' "$entry" >> "$tmp"
+
+    _fcron_install "$tmp"
+    local status=$?
+
+    rm -f -- "$tmp"
+    return "$status"
 }
 
-_fcron_edit_entry() {
-    local -a entries=()
+# ------------------------------------------------------------
+# Edit a selected cron job
+# ------------------------------------------------------------
+
+_fcron_edit() {
     local index
+    local current
     local replacement
+    local tmp
 
-    _fcron_read entries
+    _fcron_select_entry || return 1
 
-    index=$(_fcron_select_entry entries) || return 0
+    index="$REPLY"
+    current="$FCRON_SELECTED_ENTRY"
 
-    printf '\nCurrent entry:\n  %s\n\n' "${entries[$index]}"
+    printf '\n'
+    printf '\033[1;36mEdit cron job\033[0m\n\n'
+    printf 'Current: %s\n\n' "$current"
 
-    read -r -e -p "Replacement entry: " replacement || return 1
+    read -r -e -p 'New entry: ' replacement
 
-    if [[ -z "$replacement" ]]; then
-        __warn "Empty entry rejected. Nothing changed."
+    [[ -n "$replacement" ]] || {
+        printf '[INFO] Edit cancelled.\n'
+        return 0
+    }
+
+    if ! _fcron_is_job "$replacement"; then
+        printf '[ERROR] This does not look like a valid cron job line.\n'
         return 1
     fi
 
-    entries[$index]="$replacement"
+    tmp=$(mktemp) || return 1
 
-    if _fcron_write entries; then
-        __success "Cron entry updated."
-    else
-        __error "Failed to update your crontab."
+    _fcron_read || {
+        rm -f -- "$tmp"
+        return 1
+    }
+
+    if [[ ! "${__FCRON_LINES[$index]+present}" ]]; then
+        printf '[ERROR] Selected entry no longer exists.\n'
+        rm -f -- "$tmp"
         return 1
     fi
+
+    __FCRON_LINES[$index]="$replacement"
+
+    printf '%s\n' "${__FCRON_LINES[@]}" > "$tmp"
+
+    _fcron_install "$tmp"
+    local status=$?
+
+    rm -f -- "$tmp"
+    return "$status"
 }
 
-_fcron_manage_entry() {
-    local -a entries=()
+# ------------------------------------------------------------
+# Remove a selected cron job
+# ------------------------------------------------------------
+
+_fcron_remove() {
     local index
-    local action
+    local current
+    local tmp
+    local i
 
-    _fcron_read entries
+    _fcron_select_entry || return 1
 
-    index=$(_fcron_select_entry entries) || return 0
+    index="$REPLY"
+    current="$FCRON_SELECTED_ENTRY"
 
-    printf '\nSelected entry:\n  %s\n\n' "${entries[$index]}"
+    printf '\n'
+    printf '\033[1;36mSelected cron job\033[0m\n\n'
+    printf '  %s\n\n' "$current"
 
-    action=$(
-        printf '%s\n' View Edit Remove Cancel |
-            fzf \
-                --height=40% \
-                --reverse \
-                --border \
-                --prompt="Select action > "
-    ) || return 0
+    _fcron_confirm "Remove this scheduled job?" || {
+        printf '[INFO] Removal cancelled.\n'
+        return 0
+    }
 
-    case "$action" in
-        View)
-            return 0
-            ;;
-        Edit)
-            read -r -e -p "Replacement entry: " replacement || return 1
+    tmp=$(mktemp) || return 1
 
-            if [[ -z "$replacement" ]]; then
-                __warn "Empty entry rejected."
-                return 1
-            fi
+    _fcron_read || {
+        rm -f -- "$tmp"
+        return 1
+    }
 
-            entries[$index]="$replacement"
+    if [[ ! "${__FCRON_LINES[$index]+present}" ]]; then
+        printf '[ERROR] Selected entry no longer exists.\n'
+        rm -f -- "$tmp"
+        return 1
+    fi
 
-            if _fcron_write entries; then
-                __success "Cron entry updated."
-            else
-                __error "Failed to update your crontab."
-                return 1
-            fi
-            ;;
-        Remove)
-            if ! _fcron_confirm "Remove this cron entry?"; then
-                __info "Removal cancelled."
-                return 0
-            fi
+    for i in "${!__FCRON_LINES[@]}"; do
+        [[ "$i" == "$index" ]] && continue
+        printf '%s\n' "${__FCRON_LINES[$i]}" >> "$tmp"
+    done
 
-            unset 'entries[index]'
-            entries=("${entries[@]}")
+    _fcron_install "$tmp"
+    local status=$?
 
-            if _fcron_write entries; then
-                __success "Cron entry removed."
-            else
-                __error "Failed to update your crontab."
-                return 1
-            fi
-            ;;
-        Cancel)
-            return 0
-            ;;
-    esac
+    rm -f -- "$tmp"
+    return "$status"
 }
+
+# ------------------------------------------------------------
+# Cron execution logs
+# ------------------------------------------------------------
+
+_fcron_logs() {
+    printf '\n'
+    printf '\033[1;36m  FCRON / EXECUTION LOGS\033[0m\n'
+    printf '%s\n\n' '  ──────────────────────────────────────────────'
+
+    if command -v journalctl >/dev/null 2>&1; then
+        journalctl -u cron.service \
+            --since today \
+            --no-pager \
+            -n 100 2>/dev/null
+
+        return
+    fi
+
+    if [[ -r /var/log/syslog ]]; then
+        grep -E 'CRON|CROND' /var/log/syslog | tail -n 100
+        return
+    fi
+
+    printf '[WARNING] Cron logs are unavailable.\n'
+}
+
+# ------------------------------------------------------------
+# Main interactive menu
+# ------------------------------------------------------------
 
 _fcron_menu() {
-    local action
+    local selected
 
-    _require_command fcron fzf || return $?
-
-    action=$(
+    selected=$(
         printf '%s\n' \
-            "List entries" \
-            "Select an entry" \
-            "Add an entry" \
-            "Edit crontab" \
-            "Remove an entry" \
-            "Exit" |
+            'List scheduled jobs' \
+            'Add a cron job' \
+            'Edit a cron job' \
+            'Remove a cron job' \
+            'View execution logs' |
             fzf \
-                --height=50% \
-                --reverse \
-                --border \
-                --prompt="Cron manager > "
+                --ansi \
+                --border=rounded \
+                --border-label=' FCRON / CRON MANAGER ' \
+                --height=70% \
+                --layout=reverse \
+                --prompt=' Action > ' \
+                --header='Manage your user crontab'
     ) || return 0
 
-    case "$action" in
-        "List entries")
+    case "$selected" in
+        'List scheduled jobs')
             _fcron_list
             ;;
-        "Select an entry")
-            _fcron_manage_entry
-            ;;
-        "Add an entry")
+        'Add a cron job')
             _fcron_add
             ;;
-        "Edit crontab")
+        'Edit a cron job')
             _fcron_edit
             ;;
-        "Remove an entry")
+        'Remove a cron job')
             _fcron_remove
             ;;
-        "Exit"|"")
-            return 0
+        'View execution logs')
+            _fcron_logs
             ;;
     esac
 }
 
-# -------------------------------------------------------------------
-# Public function: fcron
-# -------------------------------------------------------------------
+# ------------------------------------------------------------
+# Help
+# ------------------------------------------------------------
+
+_fcron_help() {
+    cat <<'EOF'
+
+fcron — Interactive Cron Job Manager
+
+Usage:
+  fcron                 Open interactive menu
+  fcron list            List scheduled jobs
+  fcron add             Add a scheduled job
+  fcron edit             Edit a scheduled job
+  fcron remove           Remove a scheduled job
+  fcron logs             View cron execution logs
+  fcron --help           Show this help
+
+Features:
+  - Manage your current user's crontab
+  - Preserve comments and environment variables
+  - Add, edit and remove scheduled jobs
+  - Inspect cron execution logs
+
+Examples:
+  fcron
+  fcron list
+  fcron add
+
+EOF
+}
+
+# ------------------------------------------------------------
+# Public command
+# ------------------------------------------------------------
 
 fcron() {
     _help "$@" \
-        "Usage: fcron [list|add|edit|remove|help]" \
-        "Interactively manage your current user's crontab." \
-        "" \
-        "Commands:" \
-        "  fcron              Open interactive cron manager." \
-        "  fcron list         List current cron entries." \
-        "  fcron add          Add a cron entry." \
-        "  fcron edit         Edit the complete crontab." \
-        "  fcron remove       Select and remove an entry." \
-        "  fcron --help       Show this help." \
-        "" \
-        "Requires: crontab, fzf (for interactive selection)." \
-        && return 0
+        "Usage: fcron [list|add|edit|remove|logs]" \
+        "Interactively manage your user's cron jobs." &&
+        return 0
 
-    _fcron_require || return $?
+    local action="${1:-menu}"
 
-    case "${1:-}" in
-        list)
+    (( $# <= 1 )) || {
+        printf 'Usage: fcron [list|add|edit|remove|logs]\n' >&2
+        return 2
+    }
+
+    _fcron_require crontab || return 1
+
+    case "$action" in
+        --help|-h)
+            _fcron_help
+            ;;
+        list|-l)
             _fcron_list
             ;;
         add)
             _fcron_add
             ;;
         edit)
+            _fcron_require fzf || return 1
             _fcron_edit
             ;;
-        remove)
+        remove|rm)
+            _fcron_require fzf || return 1
             _fcron_remove
             ;;
-        help)
-            fcron --help
+        logs|log)
+            _fcron_logs
             ;;
-        "")
+        menu)
+            _fcron_require fzf || return 1
             _fcron_menu
             ;;
         *)
-            __error "Unknown command: $1"
-            printf 'Usage: fcron [list|add|edit|remove|help]\n' >&2
+            printf '[ERROR] Unknown action: %s\n' "$action" >&2
+            printf 'Usage: fcron [list|add|edit|remove|logs]\n' >&2
             return 2
             ;;
     esac
