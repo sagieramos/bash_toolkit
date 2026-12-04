@@ -14,7 +14,7 @@ BASH_FUNCTIONS_PUBLIC=(
     bhelp
     fmpv fcd fopen fedit fcopy fcron fhub ftext
     extract backup
-    ports myip mem disk fjournal
+    fport fjournal
     fkill update
     mkcd croot ll fh serve
     gs glog gco

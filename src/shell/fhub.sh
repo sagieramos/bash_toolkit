@@ -21,7 +21,7 @@ _fhub_category() {
     local name="${1:-}"
 
     case "$name" in
-        bhelp|daily_help)
+        bhelp)
             printf 'Help'
             ;;
 
@@ -33,11 +33,11 @@ _fhub_category() {
             printf 'Media'
             ;;
 
-        ports|myip|serve|network)
+        fport|myip|serve|network)
             printf 'Network'
             ;;
 
-        mem|disk|fkill|fjournal|fservice|ftimer|fcron|update)
+        fjournal|fservice|ftimer|fcron|update)
             printf 'System'
             ;;
 
