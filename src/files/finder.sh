@@ -62,6 +62,49 @@ fcopy() {
 }
 
 ftext() {
+    if [[ ${1-} == -h || ${1-} == --help ]]; then
+    cat <<'EOF'
+Usage:
+  ftext PATTERN [DIRECTORY]
+
+Description:
+  Search file contents recursively using ripgrep and browse
+  matching lines interactively with fzf.
+
+Arguments:
+  PATTERN               Text or regular expression to search for.
+  DIRECTORY             Directory to search (default: current directory).
+
+Examples:
+  ftext "TODO"
+      Find TODO comments in the current directory.
+
+  ftext "function_name" ~/Projects
+      Search for function_name in project files.
+
+  ftext "error|warning" /var/log
+      Find lines containing error or warning.
+
+  ftext "TODO.*fix" .
+      Search using a regular expression.
+
+Dependencies:
+  rg (ripgrep), fzf
+
+Optional:
+  bat or batcat          Syntax-highlighted file preview.
+  sed                    Fallback preview when bat is unavailable.
+
+Notes:
+  - Uses regular expressions by default.
+  - Hidden files are included.
+  - Git metadata directories (.git) are excluded.
+  - Matching lines are displayed with their file paths and line numbers.
+  - Press Enter to output the selected match.
+  - Press Esc to cancel.
+EOF
+    return 0
+    fi
     _help "$@" "Usage: ftext PATTERN [DIRECTORY]" "Search file contents with ripgrep, then preview matching lines in fzf." && return 0
     [[ -n "${1:-}" ]] || { printf 'Usage: ftext PATTERN [DIRECTORY]\n' >&2; return 2; }
     (( $# <= 2 )) || { printf 'Usage: ftext PATTERN [DIRECTORY]\n' >&2; return 2; }
