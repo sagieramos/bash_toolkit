@@ -19,7 +19,8 @@ fopen() {
 
     file=$(find "$directory" -type f 2>/dev/null | fzf --preview 'file -- {}') || return 0
     [[ -n "$file" ]] || return 0
-    xdg-open -- "$file" >/dev/null 2>&1 &
+    file=$(realpath -- "$file") || return
+    xdg-open "$file" >/dev/null 2>&1 &
 }
 
 fedit() {
@@ -125,3 +126,160 @@ EOF
         fzf --delimiter ':' --preview "$preview_cmd" --preview-window 'right,60%,wrap') || return 0
     [[ -n "$selection" ]] && printf '%s\n' "$selection"
 }
+
+
+fenv() {
+    if [[ ${1-} == -h || ${1-} == --help ]]; then
+        cat <<'EOF'
+Usage:
+  fenv [DIRECTORY]
+
+Description:
+  Find and manage environment files and their variables interactively.
+
+Arguments:
+  DIRECTORY    Directory to search (default: current directory).
+
+Features:
+  View         Display the selected environment file.
+  Edit         Open the file in EDITOR (nano fallback).
+  Add          Add a new environment variable.
+  Delete       Select and remove an existing variable.
+
+Examples:
+  fenv
+  fenv ~/Projects
+  fenv ~/Projects/myapp
+
+Dependencies:
+  fzf, find, sed, grep, sort, awk
+
+Notes:
+  - Searches recursively for .env and .env.* files.
+  - Excludes .git and node_modules directories.
+  - Existing variables cannot be added twice.
+  - Variable values are entered without displaying them.
+  - Does not execute or source environment files.
+EOF
+        return 0
+    fi
+
+    _help "$@" "Usage: fenv [DIRECTORY]" "Find and manage environment files and their variables." && return 0
+
+    (( $# <= 1 )) || {
+        printf 'Usage: fenv [DIRECTORY]\n' >&2
+        return 2
+    }
+
+    local directory="${1:-.}" file action
+    local key value editor variables
+
+    [[ -d "$directory" ]] || {
+        printf 'fenv: not a directory: %s\n' "$directory" >&2
+        return 2
+    }
+
+    _require_command fenv fzf find sed grep sort awk || return
+
+    file=$(find "$directory" -type f \
+        \( -name '.env' -o -name '.env.*' \) \
+        -not -path '*/.git/*' \
+        -not -path '*/node_modules/*' 2>/dev/null |
+        fzf --prompt='Environment file > ' \
+            --preview 'sed -E "s/^([^=]+)=.*/\1=[hidden]/" -- {}' \
+            --preview-window 'right,50%,wrap') || return 0
+
+    [[ -n "$file" ]] || return 0
+
+    while :; do
+        action=$(printf '%s\n' \
+            'View' \
+            'Edit' \
+            'Add variable' \
+            'Delete variable' \
+            'Exit' |
+            fzf --prompt="fenv: $(basename "$file") > " \
+                --header="Selected: $file") || return 0
+
+        case "$action" in
+            View)
+                sed -E 's/^([^=]+)=.*/\1=[hidden]/' "$file" | less
+                ;;
+
+            Edit)
+                editor="${EDITOR:-nano}"
+
+                command -v -- "$editor" >/dev/null 2>&1 || {
+                    printf 'fenv: editor not found: %s\n' "$editor" >&2
+                    continue
+                }
+
+                "$editor" "$file"
+                ;;
+
+            "Add variable")
+                read -r -p 'Variable name: ' key || return 0
+
+                [[ "$key" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || {
+                    printf 'fenv: invalid variable name\n' >&2
+                    continue
+                }
+
+                if grep -Eq "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "$file"; then
+                    printf 'fenv: variable already exists: %s\n' "$key" >&2
+                    continue
+                fi
+
+                read -r -s -p "Value for $key: " value || return 0
+                printf '\n'
+
+                printf '%s=%s\n' "$key" "$value" >> "$file" || {
+                    printf 'fenv: could not update %s\n' "$file" >&2
+                    continue
+                }
+
+                unset value
+                printf 'Added variable: %s\n' "$key"
+                ;;
+
+            "Delete variable")
+                variables=$(sed -nE \
+                    's/^[[:space:]]*(export[[:space:]]+)?([a-zA-Z_][a-zA-Z0-9_]*)[[:space:]]*=.*/\2/p' \
+                    "$file" | sort -u)
+
+                [[ -n "$variables" ]] || {
+                    printf 'fenv: no variables found\n'
+                    continue
+                }
+
+                key=$(printf '%s\n' "$variables" |
+                    fzf --prompt='Delete variable > ' \
+                        --header='Select a variable to remove') || continue
+
+                [[ -n "$key" ]] || continue
+
+                read -r -p "Delete '$key' from $(basename "$file")? [y/N] " value
+
+                [[ "$value" =~ ^[Yy]$ ]] || continue
+
+                sed -i -E \
+                    "/^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=/d" \
+                    "$file" || {
+                    printf 'fenv: could not delete %s\n' "$key" >&2
+                    continue
+                }
+
+                printf 'Deleted variable: %s\n' "$key"
+                ;;
+
+            Exit)
+                return 0
+                ;;
+
+            *)
+                return 0
+                ;;
+        esac
+    done
+}
+

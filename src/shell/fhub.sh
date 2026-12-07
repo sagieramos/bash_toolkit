@@ -25,7 +25,7 @@ _fhub_category() {
             printf 'Help'
             ;;
 
-        fcd|fopen|fedit|fcopy|ftext|extract|backup|mkcd|croot|ll)
+        fcd|fopen|fedit|fcopy|ftext|fenv|extract|backup|mkcd|croot|ll)
             printf 'Files'
             ;;
 

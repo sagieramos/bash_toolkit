@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#/usr/bin/env bash
 
 __BASH_FUNCTIONS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
@@ -17,6 +17,7 @@ __bash_functions_modules=(
     files/finder.sh
     files/media.sh
     files/archive.sh
+    files/fvideo.sh
     system/monitor.sh
     system/processes.sh
     system/packages.sh
